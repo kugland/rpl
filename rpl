@@ -33,7 +33,7 @@ use File::Basename       qw{ basename dirname };
 use Unicode::Normalize   ();
 
 use version 0.77 ();
-our $VERSION = version->declare('v3.2.4');
+our $VERSION = version->declare('v3.3.0');
 
 my $help_message = <<~";;";
   rpl @{[ $VERSION->stringify() ]} - Rename files using Perl expressions

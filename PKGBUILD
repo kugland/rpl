@@ -1,6 +1,6 @@
 # Maintainer: André Kugland <akugland@example.com>
 pkgname=rpl
-pkgver=3.2.4
+pkgver=3.3.0
 pkgrel=1
 pkgdesc="Rename files using Perl expressions"
 arch=('any')
