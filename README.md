@@ -184,6 +184,13 @@ Add to your `home.nix`:
 - `-a`, `--apply`: Actually perform renames (default is dry-run).
 - `-o`, `--overwrite`: Overwrite existing files.
 - `-C`, `--check-collisions`: Check for collisions (default: on).
+- `-i`, `--case-insensitive`: Compare names ignoring case, as a case-insensitive
+  filesystem (Windows, macOS) does: new names that differ only in case collide,
+  and swaps like `foo` → `BAR`, `bar` → `foo` go through a temporary name.
+- `-w`, `--windows`: Reject new names Windows doesn't allow: names containing
+  `"*:<>?\|` or control characters, reserved device names (`CON`, `PRN`, `AUX`,
+  `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, also with an extension, like `NUL.txt`),
+  and names ending in a dot or space. Implies `--case-insensitive`.
 - `-m`, `--mkdirp`: Create directories as needed.
 - `-v`, `--verbose`: Be more verbose (can be used multiple times).
 - `-q`, `--quiet`: Be less verbose (can be used multiple times).

@@ -163,6 +163,8 @@ subtest 'params_get' => sub {
         -a  --apply        --no-apply        apply
         -m  --mkdirp       --no-mkdirp       mkdirp
         -o  --overwrite    --no-overwrite    overwrite
+        -i  --case-insensitive  --no-case-insensitive  case_insensitive
+        -w  --windows      --no-windows      windows
     } );
     for my ( $long, $short, $negate, $key ) (@opts) {
       subtest "$short, $long, $negate" => sub {
@@ -177,6 +179,14 @@ subtest 'params_get' => sub {
       } ## end sub
     } ## end for my ( $long, $short,...)
   }; ## end 'Boolean flags' => sub
+  subtest 'Windows implies case-insensitive' => sub {
+    my $p = params_get(qw{ -e1 -w a });
+    is $p->{case_insensitive}, 1, '-w turns on case-insensitive';
+    $p = params_get(qw{ -e1 -w --no-case-insensitive a });
+    is $p->{case_insensitive}, 1, '-w wins over --no-case-insensitive';
+    $p = params_get(qw{ -e1 -w --no-windows a });
+    is $p->{case_insensitive}, 0, '--no-windows leaves it off';
+  }; ## end 'Windows implies case-insensitive' => sub
   # Error conditions
   subtest 'Error handling' => sub {
     ## no critic (RequireLineBoundaryMatching, RequireDotMatchAnything)
@@ -597,6 +607,52 @@ subtest 'transform_names' => sub {
     my ( $old, $new ) = transform_names($p);
     is_deeply $new, [qw{same same}], 'Collisions allowed when disabled';
   };
+  subtest 'Case-insensitive soft collisions' => sub {
+    my $p = params_get( '-e', 's/^foo$/BAR/ or s/^bar$/foo/', qw{foo bar} );
+    my ( $old, $new ) = transform_names($p);
+    is scalar @{$new}, 2, 'No temp without -i';
+    $p = params_get( '-i', '-e', 's/^foo$/BAR/ or s/^bar$/foo/', qw{foo bar} );
+    ( $old, $new ) = transform_names($p);
+    is scalar @{$new}, 3,     'Temp with -i';
+    is $new->[1],      'foo', 'bar renamed to foo';
+    is $new->[2],      'BAR', 'Temp renamed to BAR';
+  }; ## end 'Case-insensitive soft collisions' => sub
+  subtest 'Case-insensitive collisions' => sub {
+    my $p = params_get( '-e', 's/x//', qw{Foox foo} );
+    my ( $old, $new ) = transform_names($p);
+    is_deeply $new, [qw{Foo foo}], 'Case-only difference allowed by default';
+
+    $p = params_get( '-i', '-e', 's/x//', qw{Foox foo} );
+    my ( $exit, $out, $err ) = capture_sub_output( sub { transform_names($p) } );
+    is $exit, 255, 'Dies with -i';
+    like $err, qr/differ only in case:\n  - `Foox' -> `Foo'\n  - `foo' -> `foo'\n/sm,
+      'Lists both renames';
+
+    # Names are UTF-8 bytes on disk; folding must work on the decoded chars.
+    my @files = map { Encode::encode( 'UTF-8', $_ ) } ( "\N{LATIN CAPITAL LETTER E WITH ACUTE}tex", "\N{LATIN SMALL LETTER E WITH ACUTE}te" );
+    $p = params_get( '-i', '-e', 's/x//', @files );
+    ( $exit, $out, $err ) = capture_sub_output( sub { transform_names($p) } );
+    is $exit, 255, 'Non-ASCII names differing only in case collide';
+
+    $p = params_get( '-i', '--no-check-collisions', '-e', 's/x//', qw{Foox foo} );
+    ( $old, $new ) = transform_names($p);
+    is_deeply $new, [qw{Foo foo}], '--no-check-collisions disables it';
+  }; ## end 'Case-insensitive collisions' => sub
+  subtest 'Windows names' => sub {
+    my $p = params_get( '-w', '-e', 's/-/:/', 'a-b' );
+    my ( $exit, $out, $err ) = capture_sub_output( sub { transform_names($p) } );
+    is $exit, 255, 'Dies on a forbidden character';
+    like $err, qr/not allowed on Windows/sm, 'Error message present';
+
+    $p = params_get( '-w', '-e', 's/-/_/', 'a-b' );
+    my ( $old, $new ) = transform_names($p);
+    is_deeply $new, [qw{a_b}], 'Allowed names pass';
+
+    $p = params_get( '-w', '-e', 's/x//', qw{Ax a} );
+    ( $exit, $out, $err ) = capture_sub_output( sub { transform_names($p) } );
+    is $exit, 255, 'Also checks collisions ignoring case';
+    like $err, qr/differ only in case/sm, 'Case collision reported';
+  }; ## end 'Windows names' => sub
   subtest 'Soft collision handling' => sub {
     # Use a pattern that swaps names: A -> B, B -> A
     # Using tr to swap: A<->B
@@ -709,7 +765,148 @@ subtest 'check_hard_collisions' => sub {
       is $err,  $exp_err,              'Stderr matches';
     }; ## end sub
   } ## end for my $case (@CASES)
+  subtest 'with case folding' => sub {
+    my $fold      = sub { fc $_[0] };
+    my @FOLDCASES = (
+      [ 'case differs, no fold', [qw{a b}], [qw{X x}], undef, q{}, 0 ],
+      [
+        'case differs, folded',
+        [qw{a b}], [qw{X x}], $fold,
+        <<~';;',
+          Multiple files will be renamed to names that differ only in case:
+            - `a' -> `X'
+            - `b' -> `x'
+          Aborting due to collisions.
+          ;;
+        1
+      ],
+      [
+        'same name, folded',
+        [qw{a b}], [qw{x x}], $fold,
+        <<~';;',
+          Multiple files will be renamed to `x':
+            - `a'
+            - `b'
+          Aborting due to collisions.
+          ;;
+        1
+      ],
+      [ 'distinct names, folded', [qw{a b}], [qw{x y}], $fold, q{}, 0 ],
+    );
+    for my $case (@FOLDCASES) {
+      my ( $name, $old, $new, $f, $exp_err, $should_die ) = @{$case};
+      subtest $name => sub {
+        my ( $exit, $out, $err ) =
+          capture_sub_output( sub { check_hard_collisions( $old, $new, $f ) } );
+        is $exit, $should_die ? 255 : 0, 'Correct exit status';
+        is $err,  $exp_err,              'Stderr matches';
+      }; ## end sub
+    } ## end for my $case (@FOLDCASES)
+  }; ## end 'with case folding' => sub
 }; ## end 'check_hard_collisions' => sub
+
+
+subtest 'windows_name_problems' => sub {
+  my @CASES = (
+    [ 'plain name',           'a.txt',       [] ],
+    [ 'dot components',       './x/../y',    [] ],
+    [ 'trailing slash',       'dir/',        [] ],
+    [ 'forbidden characters', 'a<b>',        [q{forbidden characters `<' `>'}] ],
+    [ 'reserved name',        'CON',         [q{reserved name `CON'}] ],
+    [ 'reserved, any case',   'nul',         [q{reserved name `nul'}] ],
+    [ 'reserved + extension', 'Aux.tar.gz',  [q{reserved name `Aux'}] ],
+    [ 'reserved COM and LPT', 'COM1/LPT9.x', [ q{reserved name `COM1'}, q{reserved name `LPT9'} ] ],
+    [ 'reserved COM0',        'com0',        [q{reserved name `com0'}] ],
+    [
+      'reserved superscript', "LPT\N{SUPERSCRIPT THREE}",
+      ["reserved name `LPT\N{SUPERSCRIPT THREE}'"]
+    ],
+    [ 'reserved prefix only', 'CONSOLE', [] ],
+    [ 'reserved suffix only', 'xnul',    [] ],
+    [ 'COM without digit',    'COM.txt', [] ],
+    [ 'reserved directory',   'prn/a',   [q{reserved name `prn'}] ],
+    [ 'trailing dot',         'a.',      [q{`a.' ends with a dot}] ],
+    [ 'trailing space',       'a ',      [q{`a ' ends with a space}] ],
+    [ 'trailing dot in dir',  'd./a',    [q{`d.' ends with a dot}] ],
+    [
+      'several problems', 'nul:x /y.',
+      [ q{forbidden characters `:'}, q{`nul:x ' ends with a space}, q{`y.' ends with a dot} ]
+    ],
+  );
+  for my $case (@CASES) {
+    my ( $name, $input, $expected ) = @{$case};
+    is_deeply [ windows_name_problems($input) ], $expected, $name;
+  }
+}; ## end 'windows_name_problems' => sub
+
+
+subtest 'check_windows_names' => sub {
+  my @CASES = (
+    [ 'allowed names', [qw{a b}], [qw{c d}], q{}, 0 ],
+    [
+      'forbidden character',
+      ['a'], ['b:c'],
+      <<~';;',
+        New names not allowed on Windows:
+          - `a' -> `b:c' (forbidden characters `:')
+        Aborting due to invalid names.
+        ;;
+      1
+    ],
+    [
+      'several characters, listed once and sorted',
+      ['a'], ['?x*y?'],
+      <<~';;',
+        New names not allowed on Windows:
+          - `a' -> `?x*y?' (forbidden characters `*' `?')
+        Aborting due to invalid names.
+        ;;
+      1
+    ],
+    [
+      'control character',
+      ['a'], ["b\N{START OF HEADING}"],
+      <<~";;",
+        New names not allowed on Windows:
+          - `a' -> `b\x01' (forbidden characters `\\x01')
+        Aborting due to invalid names.
+        ;;
+      1
+    ],
+    [
+      'every forbidden printable character',
+      [ map { "f$_" } 1 .. 8 ],
+      [ map { "f$_" } qw{ " * : < > ? \ | } ],
+      undef, 1
+    ],
+    [
+      'reserved name and trailing dot',
+      [qw{a b}], [ 'con.txt', 'b.' ],
+      <<~';;',
+        New names not allowed on Windows:
+          - `a' -> `con.txt' (reserved name `con')
+          - `b' -> `b.' (`b.' ends with a dot)
+        Aborting due to invalid names.
+        ;;
+      1
+    ],
+    [ 'unchanged names are not checked', ['a:b'], ['a:b'], q{}, 0 ],
+    [ 'slash is a directory separator',  ['a'],   ['d/a'], q{}, 0 ],
+  );
+  for my $case (@CASES) {
+    my ( $name, $old, $new, $exp_err, $should_die ) = @{$case};
+    subtest $name => sub {
+      my ( $exit, $out, $err ) = capture_sub_output( sub { check_windows_names( $old, $new ) } );
+      is $exit, $should_die ? 255 : 0, 'Correct exit status';
+      is $out,  q{},                   'Stdout empty';
+      is $err,  $exp_err,              'Stderr matches' if defined $exp_err;
+      if ( !defined $exp_err ) {
+        my @lines = grep { m{ \A \s+ - }msx } split m{ \n }msx, $err;
+        is scalar @lines, 8, 'Every name reported';
+      }
+    }; ## end sub
+  } ## end for my $case (@CASES)
+}; ## end 'check_windows_names' => sub
 
 
 subtest 'dodge_soft_collisions' => sub {
@@ -725,6 +922,19 @@ subtest 'dodge_soft_collisions' => sub {
     my ( $old, $new ) = dodge_soft_collisions( $input_old, $input_new, $tmpfunc );
     is_deeply [ $old, $new ], [ $expected_old, $expected_new ], $case;
   }
+  subtest 'with case folding' => sub {
+    my $fold = sub { fc $_[0] };
+    my $tmp  = sub { state $counter = 0; return q{T} . $counter++; };
+    my ( $old, $new ) = dodge_soft_collisions( [qw{foo bar}], [qw{BAR foo}], $tmp );
+    is_deeply [ $old, $new ], [ [qw{foo bar}], [qw{BAR foo}] ], 'Without folds, BAR is not bar';
+    ( $old, $new ) = dodge_soft_collisions( [qw{foo bar}], [qw{BAR foo}], $tmp, $fold, $fold );
+    is_deeply [ $old, $new ], [ [qw{foo bar T0}], [qw{T0 foo BAR}] ],
+      'With folds, foo goes through a temp and keeps its target spelling';
+    ( $old, $new ) = dodge_soft_collisions( [qw{foo}], [qw{Foo}], $tmp, $fold, $fold );
+    is_deeply [ $old, $new ], [ [qw{foo}], [qw{Foo}] ], 'A case-only rename is not a collision';
+    ( $old, $new ) = dodge_soft_collisions( [qw{A B}], [qw{b a}], $tmp, $fold, $fold );
+    is_deeply [ $old, $new ], [ [qw{A B T1}], [qw{T1 a b}] ], 'Swap with case changes';
+  }; ## end 'with case folding' => sub
 }; ## end 'dodge_soft_collisions' => sub
 
 
@@ -1167,6 +1377,78 @@ subtest 'error message formatting' => sub {
 }; ## end 'error message formatting' => sub
 
 
+subtest 'case-only renames' => sub {
+  subtest 'temp_name' => sub {
+    my $temp = tempdir( CLEANUP => 1 );
+    my $tmp  = temp_name("$temp/foo");
+    like $tmp, qr{ \A \Q$temp\E/foo[.][[:alnum:]]{8}[.]tmp \z }msx, 'Sibling with random suffix';
+    ok !-e $tmp, 'Does not exist';
+  }; ## end 'temp_name' => sub
+  subtest 'is_same_entry on a case-sensitive filesystem' => sub {
+    my $temp = tempdir( CLEANUP => 1 );
+    create_file( "$temp/foo", 'one' );
+    create_file( "$temp/bar", 'two' );
+    link "$temp/foo", "$temp/Foo" or die;
+    symlink 'foo', "$temp/FOO" or die;
+    ok !is_same_entry( "$temp/foo", "$temp/bar", 'foo', 'bar' ), 'Different files';
+    ok !is_same_entry( "$temp/foo", "$temp/Foo", 'foo', 'Foo' ), 'Hard link listed under its own name';
+    ok !is_same_entry( "$temp/foo", "$temp/FOO",  'foo', 'FOO' ),  'Symlink to the source';
+    ok !is_same_entry( "$temp/foo", "$temp/nope", 'foo', 'nope' ), 'Missing target';
+  }; ## end 'is_same_entry on a case-sensitive filesystem' => sub
+  subtest 'Hard links keep the old behaviour' => sub {
+    my $temp = tempdir( CLEANUP => 1 );
+    create_file( "$temp/foo", 'data' );
+    link "$temp/foo", "$temp/Foo" or die;
+    my ( $exit, $out, $err ) = run_script( { cwd => $temp }, '-a', '-e', 's/f/F/', 'foo' );
+    is $exit, 1, 'Refused without --overwrite';
+    ok -e "$temp/foo" && -e "$temp/Foo", 'Both links left in place';
+    ($exit) = run_script( { cwd => $temp }, '-a', '-o', '-e', 's/f/F/', 'foo' );
+    is $exit, 0, 'Allowed with --overwrite';
+    opendir my $dh, $temp or die;
+    is_deeply [ sort grep { !m{ \A [.] }msx } readdir $dh ], ['Foo'], 'Only the target remains';
+    closedir $dh or die;
+  }; ## end 'Hard links keep the old behaviour' => sub
+
+  # Needs a real case-insensitive filesystem: a casefolded tmpfs directory,
+  # mounted in a user namespace. Skipped (script exit 8) where that isn't possible.
+  subtest 'On a case-insensitive filesystem' => sub {
+    my $mnt    = tempdir( CLEANUP => 1 );
+    my $script = <<~'SH';
+      d=$1; perl=$2; rpl=$3
+      { mount -t tmpfs -o casefold tmpfs "$d" && mkdir "$d/ci" && chattr +F "$d/ci"; } \
+        >/dev/null 2>&1 || exit 8
+      cd "$d/ci" && echo data > foo && echo other > bar || exit 1
+      "$perl" "$rpl" -a -e 's/f/F/' foo >/dev/null 2>&1 || exit 2
+      "$perl" "$rpl" -a -o -e 's/F/f/' Foo >/dev/null 2>&1 || exit 3
+      "$perl" "$rpl" -a -e 's/bar/FOO/' bar >/dev/null 2>&1 && exit 4
+      "$perl" "$rpl" -a -i -o -e 's/^foo$/BAR/ or s/^bar$/foo/' foo bar >/dev/null 2>&1 || exit 5
+      LC_ALL=C ls; cat BAR foo
+      SH
+    my $have = sub {
+      my ($cmd) = @_;
+      return grep { -x "$_/$cmd" } split m{ : }msx, $ENV{PATH} // q{};
+    };
+    plan skip_all => 'unshare or chattr not available' unless $have->('unshare') && $have->('chattr');
+    plan skip_all => 'user namespaces not available'
+      if system( 'sh', '-c', 'unshare -rm true 2>/dev/null' ) != 0;
+    my $output = do {
+      no autodie qw{ open close };                  # A failing script must reach the checks below.
+      open my $fh, q{-|}, 'unshare', '-rm', 'sh', '-c', $script, 'sh', $mnt, $EXECUTABLE_NAME,
+        $RPL_SCRIPT
+        or plan skip_all => "cannot run unshare: $OS_ERROR";
+      local $RS = undef;
+      my $text = <$fh>;
+      close $fh;
+      $text;
+    };
+    my $status = $CHILD_ERROR >> 8;
+    plan skip_all => 'cannot mount a casefolded tmpfs here' if $status == 8 || $status == 255;
+    is $status, 0, 'Script ran (2: rename failed; 3: -o rename failed; 4: conflict not caught; 5: swap failed)';
+    is $output, "BAR\nfoo\ndata\nother\n", 'Case changes and a case-crossing swap, nothing lost';
+  }; ## end 'On a case-insensitive filesystem' => sub
+}; ## end 'case-only renames' => sub
+
+
 subtest 'exit codes' => sub {
   subtest 'Successful runs exit 0' => sub {
     my $temp = tempdir( CLEANUP => 1 );
@@ -1189,6 +1471,22 @@ subtest 'exit codes' => sub {
       is $exit, 0, "$opt exits 0";
     }
   }; ## end 'Informational options exit 0' => sub
+
+  subtest 'Name checks abort before renaming anything' => sub {
+    my $temp = tempdir( CLEANUP => 1 );
+    create_file( "$temp/a-b", 'content' );
+    my ( $exit, $out, $err ) = run_script( { cwd => $temp }, '-a', '-w', '-e', 's/-/:/', 'a-b' );
+    is $exit, 1, '-w exits 1';
+    like $err, qr/forbidden characters `:'/sm, 'Reports the forbidden character';
+    ok -e "$temp/a-b",  'Source left in place';
+    ok !-e "$temp/a:b", 'Target not created';
+
+    create_file( "$temp/Foox", 'one' );
+    create_file( "$temp/foox", 'two' );
+    ( $exit, $out, $err ) = run_script( { cwd => $temp }, '-a', '-i', '-e', 's/x$//', qw{Foox foox} );
+    is $exit, 1, '-i exits 1';
+    ok -e "$temp/Foox" && -e "$temp/foox", 'Sources left in place';
+  }; ## end 'Name checks abort before renaming anything' => sub
 
   subtest 'Failing runs exit 1' => sub {
     my $temp = tempdir( CLEANUP => 1 );

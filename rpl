@@ -30,6 +30,7 @@ use Encode               ();
 use Getopt::Long::Parser ();
 use List::Util           qw{ max };
 use File::Basename       qw{ basename dirname };
+use Unicode::Normalize   ();
 
 use version 0.77 ();
 our $VERSION = version->declare('v3.2.4');
@@ -54,6 +55,11 @@ my $help_message = <<~";;";
     -x, --exclude-ext       Keep original file extension unchanged
     -o, --overwrite         Overwrite existing files
     -C, --check-collisions  Check for collisions (default is on)
+    -i, --case-insensitive  Treat names differing only in case as colliding
+    -w, --windows           Reject names Windows doesn't allow: forbidden
+                            characters, reserved names (CON, NUL, COM1...)
+                            and names ending in a dot or space
+                            (implies --case-insensitive)
     -a, --apply             Actually perform renames (default is dry-run)
     -m, --mkdirp            Create directories as needed
     -v, --verbose           Be more verbose (can be used multiple times)
@@ -64,8 +70,9 @@ my $help_message = <<~";;";
         --list-utils        List available utility functions
 
   The boolean options, `--basename', `--exclude-ext', `--overwrite',
-  `--check-collisions', `--apply', and `--mkdirp', can be negated by prefixing
-  them with `no-' (e.g. `--no-apply', `--no-overwrite' etc).
+  `--check-collisions', `--case-insensitive', `--windows', `--apply', and
+  `--mkdirp', can be negated by prefixing them with `no-' (e.g. `--no-apply',
+  `--no-overwrite' etc).
 
   Examples:
 
@@ -110,6 +117,8 @@ sub params_get {
     basename         => 0,                          # Change the basename only?
     exclude_ext      => 0,                          # Exclude the extension?
     check_collisions => 1,                          # Check for collisions?
+    case_insensitive => 0,                          # Compare names ignoring case?
+    windows          => 0,                          # Reject names Windows doesn't allow?
     apply            => 0,                          # Apply the changes?
     mkdirp           => 0,                          # Create directories as needed?
     overwrite        => 0,                          # Overwrite existing files?
@@ -145,6 +154,8 @@ sub params_get {
       'basename|b!'         => \$params->{basename},
       'exclude-ext|x!'      => \$params->{exclude_ext},
       'check-collisions|C!' => \$params->{check_collisions},
+      'case-insensitive|i!' => \$params->{case_insensitive},
+      'windows|w!'          => \$params->{windows},
       'apply|a!'            => \$params->{apply},
       'mkdirp|m!'           => \$params->{mkdirp},
       'overwrite|o!'        => \$params->{overwrite},
@@ -183,7 +194,8 @@ sub params_get {
       $params->{$opt} = { name => $name, codec => $codec };
     } ## end for my $opt (qw{ from_charset to_charset })
 
-    $params->{verbosity} = 0 if $params->{verbosity} < 0;  # Clamp verbosity to 0.
+    $params->{verbosity}        = 0 if $params->{verbosity} < 0;  # Clamp verbosity to 0.
+    $params->{case_insensitive} = 1 if $params->{windows};        # Windows names ignore case.
   };
 
   # Install the selected utility functions before compiling, so that they are
@@ -502,8 +514,17 @@ sub transform_names {
   my ($params)  = @_;
   my $old_names = $params->{files};
   my $new_names = [ map { transform_name( $params, $_ ) } @{$old_names} ];
-  check_hard_collisions( $old_names, $new_names ) if $params->{check_collisions};
-  return dodge_soft_collisions( $old_names, $new_names );
+  my $codec     = $params->{to_charset}{codec};
+  my $decode    = sub { $codec->decode( $_[0] ) };  # New names are encoded; checks need chars.
+  check_windows_names( $old_names, $new_names, $decode ) if $params->{windows};
+  my ( $fold_old, $fold_new );
+  if ( $params->{case_insensitive} ) {
+    my $from_codec = $params->{from_charset}{codec};
+    $fold_old = sub { fc $from_codec->decode( $_[0] ) };
+    $fold_new = sub { fc $decode->( $_[0] ) };
+  }
+  check_hard_collisions( $old_names, $new_names, $fold_new ) if $params->{check_collisions};
+  return dodge_soft_collisions( $old_names, $new_names, undef, $fold_old, $fold_new );
 } ## end sub transform_names
 
 
@@ -563,25 +584,103 @@ sub transform_name {
 
 
 # Check for hard collisions when renaming files.
+#
+# $fold, if given, maps a new name to the key it is compared by. Passing a case
+# fold makes names that differ only in case collide, as they do on
+# case-insensitive filesystems (Windows, macOS).
 sub check_hard_collisions {
-  my ( $old_names, $new_names ) = @_;
+  my ( $old_names, $new_names, $fold ) = @_;
+  $fold //= sub { $_[0] };
   my $die = 0;
   my %map = ();
   for my $i ( 0 .. scalar @{$new_names} - 1 ) {
-    my ( $old, $new ) = ( $old_names->[$i], $new_names->[$i] );
-    $map{$new} //= [];
-    push @{ $map{$new} }, $old;
+    my $key = $fold->( $new_names->[$i] );
+    $map{$key} //= [];
+    push @{ $map{$key} }, $i;
   }
-  for my $new ( sort keys %map ) {
-    next if scalar @{ $map{$new} } == 1;
-    my $old = $map{$new};
-    say {*STDERR} "Multiple files will be renamed to `$new':";
-    say {*STDERR} "  - `$_'" for @{$old};
+  for my $key ( sort keys %map ) {
+    my @idx = @{ $map{$key} };
+    next if scalar @idx == 1;
+    my %targets = map { $new_names->[$_] => 1 } @idx;
+    if ( scalar keys %targets == 1 ) {
+      say {*STDERR} "Multiple files will be renamed to `$new_names->[$idx[0]]':";
+      say {*STDERR} "  - `$old_names->[$_]'" for @idx;
+    } else {
+      say {*STDERR} 'Multiple files will be renamed to names that differ only in case:';
+      say {*STDERR} "  - `$old_names->[$_]' -> `$new_names->[$_]'" for @idx;
+    }
     $die = 1;
-  } ## end for my $new ( sort keys...)
+  } ## end for my $key ( sort keys...)
   die "Aborting due to collisions.\n" if $die;
   return;
 } ## end sub check_hard_collisions
+
+
+# Characters Windows doesn't allow in file names: the ASCII control characters
+# and `"*:<>?\|'. (`/' is the directory separator on both systems.)
+my $WINDOWS_FORBIDDEN = qr{ [\x00-\x1f"*:<>?\\|] }msx;
+
+# Device names Windows reserves, alone or followed by an extension (`NUL.txt').
+# (/a keeps \d to ASCII digits; Windows also reserves COM and LPT with ¹²³.)
+my $WINDOWS_RESERVED = qr{
+  \A
+  ( CON | PRN | AUX | NUL
+  | (?: COM | LPT ) [\d\N{SUPERSCRIPT ONE}\N{SUPERSCRIPT TWO}\N{SUPERSCRIPT THREE}]
+  )
+  (?: [.] | \z )
+}aimsx;
+
+
+# Return the reasons Windows wouldn't accept a (decoded) path, if any. Each
+# directory component is checked, since Windows applies its rules to them too.
+sub windows_name_problems {
+  my ($name)   = @_;
+  my @problems = ();
+  my %chars    = map { $_ => 1 } $name =~ m{ ($WINDOWS_FORBIDDEN) }gmsx;
+  if (%chars) {
+    push @problems, 'forbidden characters ' . join q{ },
+      map { m{ [[:cntrl:]] }msx ? sprintf( q{`\x%02X'}, ord ) : "`$_'" } sort keys %chars;
+  }
+  for my $part ( grep { $_ ne q{} && $_ ne q{.} && $_ ne q{..} } split m{ / }msx, $name ) {
+    push @problems, "reserved name `$1'"        if $part =~ $WINDOWS_RESERVED;
+    push @problems, "`$part' ends with a dot"   if $part =~ m{ [.] \z }msx;
+    push @problems, "`$part' ends with a space" if $part =~ m{ [ ] \z }msx;
+  }
+  return @problems;
+} ## end sub windows_name_problems
+
+
+# Check that new names are names Windows accepts.
+#
+# $decode, if given, maps a new name to characters before checking it. Names
+# that are left unchanged are not checked, since they aren't being renamed.
+sub check_windows_names {
+  my ( $old_names, $new_names, $decode ) = @_;
+  $decode //= sub { $_[0] };
+  my @bad = ();
+  for my $i ( 0 .. scalar @{$new_names} - 1 ) {
+    my ( $old, $new ) = ( $old_names->[$i], $new_names->[$i] );
+    next if $old eq $new;
+    my @problems = windows_name_problems( $decode->($new) );
+    push @bad, "  - `$old' -> `$new' (@{[ join q{; }, @problems ]})" if @problems;
+  } ## end for my $i ( 0 .. scalar...)
+  return unless @bad;
+  say {*STDERR} 'New names not allowed on Windows:';
+  say {*STDERR} $_ for @bad;
+  die "Aborting due to invalid names.\n";
+} ## end sub check_windows_names
+
+
+# Return an unused temporary name next to $name.
+sub temp_name {
+  my ($name) = @_;
+  my $tmp;
+  do {
+    my $rnd = join q{}, map { [ '0' .. '9', 'A' .. 'Z', 'a' .. 'z' ]->[ rand(62) ] } 1 .. 8;
+    $tmp = "@{[ dirname($name) ]}/@{[ basename($name) =~ s/^(.{0,64}).*/$1/r ]}.$rnd.tmp";
+  } while ( -e $tmp );
+  return $tmp;
+} ## end sub temp_name
 
 
 # Avoid soft collisions when renaming file names.
@@ -589,35 +688,38 @@ sub check_hard_collisions {
 # Returns fresh (old, new) lists plus a set of the temp names it introduced, so
 # the caller can render those consistently. Does not mutate its arguments.
 #
+# $fold_old and $fold_new, if given, map old and new names to the keys they are
+# compared by. With case folds, a rename onto a name that differs from a
+# pending source only in case is diverted too, as a case-insensitive
+# filesystem would treat it as that source.
+#
 # Note: $tmpfunc is received as an argument for ease of testing. During normal
 # operation, it should not be provided.
 sub dodge_soft_collisions {
-  my ( $old_names, $new_names, $tmpfunc ) = @_;
-  $tmpfunc //= sub {
-    my $tmp;
-    do {
-      my $rnd = join q{}, map { [ '0' .. '9', 'A' .. 'Z', 'a' .. 'z' ]->[ rand(62) ] } 1 .. 8;
-      $tmp = "@{[ dirname($_[0]) ]}/@{[ basename($_[0]) =~ s/^(.{0,64}).*/$1/r ]}.$rnd.tmp";
-    } while ( -e $tmp );
-    return $tmp;
-  }; ## end sub
+  my ( $old_names, $new_names, $tmpfunc, $fold_old, $fold_new ) = @_;
+  $tmpfunc  //= \&temp_name;
+  $fold_old //= sub { $_[0] };
+  $fold_new //= sub { $_[0] };
   my @old          = @{$old_names};                 # Copies: leave the caller's lists untouched.
   my @new          = @{$new_names};
   my %seen         = ();
   my %is_temp      = ();                            # Temp names we introduce (for display decoding).
   my @appendix_old = ();
   my @appendix_new = ();
+
   for my $i ( 0 .. $#new ) {
     my ( $old, $new ) = ( $old[$i], $new[$i] );
     next if $old eq $new;
-    $seen{$new} = $i;
-    next if not exists $seen{$old};
-    my $j   = $seen{$old};
+    # Look up before recording this rename's own target, so a case-only
+    # rename (foo -> Foo) isn't mistaken for a collision with itself.
+    my $j = $seen{ $fold_old->($old) };
+    $seen{ $fold_new->($new) } = $i;
+    next if not defined $j;
     my $tmp = $tmpfunc->($old);
+    push @appendix_old, $tmp;
+    push @appendix_new, $new[$j];                   # Its own target: may differ from $old in case.
     $new[$j] = $tmp;
     $is_temp{$tmp} = 1;
-    push @appendix_old, $tmp;
-    push @appendix_new, $old;
   } ## end for my $i ( 0 .. $#new )
   push @old, @appendix_old;
   push @new, @appendix_new;
@@ -639,6 +741,32 @@ sub mkdirp {
 } ## end sub mkdirp
 
 
+# Whether $old and $new are the same directory entry under two spellings, as
+# when a case-insensitive filesystem (Windows, macOS, Linux casefold) resolves
+# `Foo' to an existing `foo'. $old_chars and $new_chars are the decoded names.
+#
+# Requires that:
+# - both are the same file (lstat, so a symlink named $new doesn't count as
+#   its target);
+# - the names match ignoring case and Unicode normalization (macOS also
+#   ignores the latter);
+# - $new isn't listed in its directory under its own spelling; otherwise it's
+#   a separate entry, i.e. a hard link on a case-sensitive filesystem.
+sub is_same_entry {
+  my ( $old, $new, $old_chars, $new_chars ) = @_;
+  my @old_stat = lstat $old or return 0;
+  my @new_stat = lstat $new or return 0;
+  return 0 if $old_stat[0] != $new_stat[0] || $old_stat[1] != $new_stat[1];  # dev, ino
+  my $key = sub { Unicode::Normalize::NFD( fc $_[0] ) };
+  return 0 if $key->($old_chars) ne $key->($new_chars);
+  opendir my $dh, dirname($new) or return 0;
+  my $new_base = basename($new);
+  my $listed   = grep { $_ eq $new_base } readdir $dh;
+  closedir $dh or return 0;
+  return !$listed;
+} ## end sub is_same_entry
+
+
 # Perform the actual file renaming operations.
 sub perform_renames {
   my ( $params, $old_names, $new_names, $temp_names ) = @_;
@@ -650,17 +778,17 @@ sub perform_renames {
     my ( $old, $new ) = ( $old_names->[$i], $new_names->[$i] );
     next if $old eq $new;
 
+    # Temp names we introduced are byte-derived from the source (from-charset)
+    # names, so decode them with from-charset even though they occupy a target
+    # slot; otherwise a charset conversion would mis-render them.
+    my $new_charset = ( $temp_names && $temp_names->{$new} )
+      ? $params->{from_charset}
+      : $params->{to_charset};
+    my $old_display = $params->{from_charset}{codec}->decode($old);
+    my $new_display = $new_charset->{codec}->decode($new);
+
     # Show progress information if verbosity allows
     if ( $params->{verbosity} > 0 ) {
-      # Temp names we introduced are byte-derived from the source (from-charset)
-      # names, so decode them with from-charset even though they occupy a target
-      # slot; otherwise a charset conversion would mis-render them.
-      my $new_charset = ( $temp_names && $temp_names->{$new} )
-        ? $params->{from_charset}
-        : $params->{to_charset};
-      my $old_display = $params->{from_charset}{codec}->decode($old);
-      my $new_display = $new_charset->{codec}->decode($new);
-
       if ($show_charset) {
         say "`$old_display' ($params->{from_charset}{name}) -> `$new_display' ($params->{to_charset}{name})";
       } else {
@@ -680,9 +808,19 @@ sub perform_renames {
 
       # Check if target exists
       if ( -e $new ) {
+        # On a case-insensitive filesystem, a rename that only changes case
+        # finds its own source there. That's not a conflict, but renaming
+        # straight to it is a no-op on some systems (Linux casefold), so go
+        # through a temporary name instead.
+        if ( is_same_entry( $old, $new, $old_display, $new_display ) ) {
+          my $tmp = temp_name($old);
+          rename $old, $tmp or die "Can't rename `$old' to `$tmp': $OS_ERROR\n";
+          rename $tmp, $new or die "Can't rename `$tmp' to `$new': $OS_ERROR\n";
+          next;
+        } ## end if ( is_same_entry( $old...))
         die "Target file `$new' already exists.\n" unless $params->{overwrite};
         unlink $new or die "Can't remove existing target `$new': $OS_ERROR\n";
-      }
+      } ## end if ( -e $new )
 
       # Perform the rename
       rename $old, $new or die "Can't rename `$old' to `$new': $OS_ERROR\n";
