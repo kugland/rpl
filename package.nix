@@ -16,7 +16,7 @@ in
   # Pure Perl, no compiler needed.
   stdenvNoCC.mkDerivation {
     pname = "rpl";
-    version = "3.3.0";
+    version = "3.4.0";
     src = lib.cleanSourceWith {
       src = ./.;
       filter = path: type: let
