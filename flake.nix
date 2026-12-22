@@ -2,7 +2,6 @@
   description = "Development environment for rpl";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.flake-parts.url = "github:hercules-ci/flake-parts";
-  inputs.devshell.url = "github:numtide/devshell";
   inputs.flake-compat.url = "https://flakehub.com/f/edolstra/flake-compat/1.tar.gz";
 
   outputs = inputs @ {
@@ -18,7 +17,6 @@
         "x86_64-darwin"
         "aarch64-darwin"
       ];
-      imports = [inputs.devshell.flakeModule];
       perSystem = {
         pkgs,
         config,
@@ -35,7 +33,7 @@
           };
           default = config.apps.rpl;
         };
-        devshells.default = {
+        devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             # Development tools (only needed for development)
             alejandra
