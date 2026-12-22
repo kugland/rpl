@@ -316,11 +316,11 @@ my %PREBAKED_EXPRESSIONS = (
     'Reverse full-width replacements for chars forbidden in Windows',
     's{ [＂＊：＜＞？＼｜] }{ chr( ord( $& ) - 0xfee0 ) }egmsx',
   ],
-  'windows-fullwidth-with-slash' => [
+  'windows-fullwidth-slash' => [
     'Full-width replacements for chars forbidden in Windows and Unix (incl. /)',
     's{ ["*/:<>?\x5c|] }{ chr( ord( $& ) + 0xfee0 ) }egmsx',
   ],
-  'windows-fullwidth-with-slash-rev' => [
+  'windows-fullwidth-slash-rev' => [
     'Reverse full-width replacements for chars forbidden in Windows and Unix (incl. /)',
     's{ [＂＊／：＜＞？＼｜] }{ chr( ord( $& ) - 0xfee0 ) }egmsx',
   ],

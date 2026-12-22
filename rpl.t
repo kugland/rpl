@@ -318,18 +318,18 @@ subtest 'prebaked_list' => sub {
 subtest 'prebaked exprs' => sub {
   ## no critic (ProhibitEscapedCharacters)
   my @CASES = (
-    [ 'collapse-blanks',                  " a  \t\x{2003} \n b\tc ", 'a b c' ],
-    [ 'normalize-nfc',                    "Ａa\x{0301}",              q{Ａá} ],
-    [ 'normalize-nfd',                    q{Ａá},                     "Ａa\x{0301}" ],
-    [ 'normalize-nfkc',                   "ＡＡ\x{0301}",              'AÁ' ],
-    [ 'normalize-nfkd',                   'Ａá',                      "Aa\x{0301}" ],
-    [ 'strip-diacritics',                 'áéíóúý',                  'aeiouy' ],
-    [ 'trim',                             "  \t\n  hello  \t\n  ",   'hello' ],
-    [ 'unidecode',                        'Христос—αἰώνιον 道',       'Khristos--aionion Dao ' ],
-    [ 'windows-fullwidth',                '\\/:"<>|?*',              '＼/：＂＜＞｜？＊' ],
-    [ 'windows-fullwidth-rev',            '＼/：＂＜＞｜？＊',               '\\/:"<>|?*' ],
-    [ 'windows-fullwidth-with-slash',     '\\/:"<>|?*',              '＼／：＂＜＞｜？＊' ],
-    [ 'windows-fullwidth-with-slash-rev', '＼／：＂＜＞｜？＊',               '\\/:"<>|?*' ],
+    [ 'collapse-blanks',             " a  \t\x{2003} \n b\tc ", 'a b c' ],
+    [ 'normalize-nfc',               "Ａa\x{0301}",              q{Ａá} ],
+    [ 'normalize-nfd',               q{Ａá},                     "Ａa\x{0301}" ],
+    [ 'normalize-nfkc',              "ＡＡ\x{0301}",              'AÁ' ],
+    [ 'normalize-nfkd',              'Ａá',                      "Aa\x{0301}" ],
+    [ 'strip-diacritics',            'áéíóúý',                  'aeiouy' ],
+    [ 'trim',                        "  \t\n  hello  \t\n  ",   'hello' ],
+    [ 'unidecode',                   'Христос—αἰώνιον 道',       'Khristos--aionion Dao ' ],
+    [ 'windows-fullwidth',           '\\/:"<>|?*',              '＼/：＂＜＞｜？＊' ],
+    [ 'windows-fullwidth-rev',       '＼/：＂＜＞｜？＊',               '\\/:"<>|?*' ],
+    [ 'windows-fullwidth-slash',     '\\/:"<>|?*',              '＼／：＂＜＞｜？＊' ],
+    [ 'windows-fullwidth-slash-rev', '＼／：＂＜＞｜？＊',               '\\/:"<>|?*' ],
   );
   for my $case (@CASES) {
     my ( $name, $input, $output ) = @{$case};
