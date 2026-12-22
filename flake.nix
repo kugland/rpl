@@ -42,13 +42,10 @@
             # All Perl dependencies (runtime, test, and dev tools)
             (perl.withPackages (p:
               with p; [
-                # Runtime dependencies (needed for rpl script)
-                GetoptLong
+                # Runtime dependencies (needed for rpl script; the rest are core)
                 TextUnidecode
-                UnicodeNormalize
-                # Test dependencies (needed for rpl.t)
+                # Test dependencies (needed for rpl.t; Test::More is core)
                 TestException
-                TestMore
                 # Development tools (only needed for development)
                 PerlCritic
                 PerlTidy

@@ -1,25 +1,20 @@
 {
   pkgs ? import <nixpkgs> {},
   lib ? pkgs.lib,
-  stdenv ? pkgs.stdenv,
+  stdenvNoCC ? pkgs.stdenvNoCC,
   perl ? pkgs.perl,
-  glibcLocales ? pkgs.glibcLocales,
 }: let
+  # Getopt::Long, Unicode::Normalize, Test::More and File::Temp are core modules.
   perlEnv = perl.withPackages (p: [
-    p.GetoptLong
     p.TextUnidecode
-    p.UnicodeNormalize
   ]);
   perlTestEnv = perl.withPackages (p: [
-    p.GetoptLong
     p.TextUnidecode
-    p.UnicodeNormalize
-    p.TestMore
     p.TestException
-    p.FileTemp
   ]);
 in
-  stdenv.mkDerivation {
+  # Pure Perl, no compiler needed.
+  stdenvNoCC.mkDerivation {
     pname = "rpl";
     version = "3.3.0";
     src = lib.cleanSourceWith {
@@ -30,7 +25,7 @@ in
         baseName == "rpl" || baseName == "rpl.t" || baseName == "README.md" || baseName == ".proverc";
     };
     buildInputs = [perlEnv];
-    nativeCheckInputs = [perlTestEnv glibcLocales];
+    nativeCheckInputs = [perlTestEnv];
     checkPhase = ''
       runHook preCheck
 
