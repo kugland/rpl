@@ -33,7 +33,7 @@
           };
           default = config.apps.rpl;
         };
-        devShells.default = pkgs.mkShell {
+        devShells.default = pkgs.mkShellNoCC {
           packages = with pkgs; [
             # Development tools (only needed for development)
             alejandra
